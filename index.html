@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Carte interactive des législatives (2007–2024)</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; flex-direction: column; height: 100vh; color: #1e293b; }
+    header {
+      background: #1b365d; color: #fff; padding: 10px 18px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.15); z-index: 1000;
+    }
+    header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    select, input[type="text"] {
+      padding: 6px 10px; border-radius: 6px; border: 1px solid #cbd5e1;
+      font-size: 13px; color: #1e293b; background: #fff;
+    }
+    input[type="text"] { width: 200px; }
+    #map { flex: 1; width: 100%; background: #eef2f6; }
+    .info-panel {
+      background: rgba(255,255,255,0.96); padding: 12px 14px; border-radius: 8px;
+      box-shadow: 0 2px 12px rgba(0,0,0,0.18); max-width: 340px; font-size: 12.5px; line-height: 1.45;
+      border-top: 4px solid #1b365d;
+    }
+    .info-panel h3 { font-size: 14px; color: #1b365d; margin-bottom: 4px; }
+    .info-panel .evo {
+      font-weight: 600; background: #f1f5f9; padding: 4px 6px; border-radius: 4px;
+      margin: 6px 0; font-size: 11.5px; color: #0f172a;
+    }
+    .badge {
+      display: inline-block; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b;
+      padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; margin: 2px 3px 2px 0;
+    }
+    .badge-retrait {
+      display: block; background: #fee2e2; color: #991b1b; border-left: 3px solid #dc2626;
+      padding: 3px 6px; margin-top: 6px; font-size: 11px; font-weight: 600; border-radius: 2px;
+    }
+    .legend {
+      background: rgba(255,255,255,0.95); padding: 10px 12px; border-radius: 8px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.15); font-size: 12px; line-height: 1.6;
+    }
+    .legend i { width: 14px; height: 14px; float: left; margin-right: 7px; margin-top: 3px; border-radius: 3px; border: 1px solid rgba(0,0,0,0.2); }
+    .loading {
+      position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      background: #fff; padding: 18px 26px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.2);
+      z-index: 2000; font-weight: 600; color: #1b365d;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Circonscriptions législatives (2007 → 2024)</h1>
+    <div class="controls">
+      <select id="viewMode" title="Mode de coloration">
+        <option value="b24">Bloc politique 2024</option>
+        <option value="b22">Bloc politique 2022</option>
+        <option value="b17">Bloc politique 2017</option>
+        <option value="b12">Bloc politique 2012</option>
+        <option value="b07">Bloc politique 2007</option>
+        <option value="alt">Nombre d'alternances (2007–2024)</option>
+      </select>
+      <select id="badgeFilter" title="Filtrer par classement Synthèse">
+        <option value="ALL">Toutes les circonscriptions</option>
+        <option value="Top 25 volatiles">Top 25 plus volatiles</option>
+        <option value="Top 25 stables">Top 25 plus stables</option>
+        <option value="Top 25 plus jeunes">Top 25 députés les plus jeunes</option>
+        <option value="Top 25 plus âgés">Top 25 députés les plus âgés</option>
+        <option value="UMP/LR → RN">UMP/LR → RN (25 circos)</option>
+        <option value="UMP/LR → Gauche">UMP/LR → Gauche (25 circos)</option>
+      </select>
+      <input type="text" id="searchInput" placeholder="Rechercher dpt, circo, député..." />
+    </div>
+  </header>
+
+  <div id="loading" class="loading">Chargement des données et des contours...</div>
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const BLOC_COLORS = {
+      "Gauche": "#e11d48",
+      "Centre": "#f59e0b",
+      "Droite": "#2563eb",
+      "RN": "#78350f",
+      "Autre": "#64748b",
+      "N/A": "#cbd5e1"
+    };
+    const ALT_COLORS = {
+      0: "#dbeafe",
+      1: "#93c5fd",
+      2: "#fbbf24",
+      3: "#f97316",
+      4: "#dc2626"
+    };
+
+    const map = L.map("map", { zoomSnap: 0.5 }).setView([46.6, 2.5], 6);
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png", {
+      attribution: "&copy; OpenStreetMap &copy; CARTO",
+      maxZoom: 14
+    }).addTo(map);
+
+    let geojsonLayer = null;
+    let circosData = {};
+    let geoData = null;
+
+    const info = L.control({ position: "topright" });
+    info.onAdd = function() {
+      this._div = L.DomUtil.create("div", "info-panel");
+      this.update();
+      return this._div;
+    };
+    info.update = function(props, d) {
+      if (!props) {
+        this._div.innerHTML = "<h3>Survolez une circonscription</h3><p style='color:#475569'>Les résultats 2007–2024, l'âge du député et les classements <b>Top 25</b> apparaîtront ici.</p>";
+        return;
+      }
+      if (!d) {
+        this._div.innerHTML = `<h3>${props.nomDepartement || ""} (${props.codeDepartement || ""}) — ${props.nomCirconscription || ""}</h3><p>Code : ${props.codeCirconscription}<br><i>Données non associées</i></p>`;
+        return;
+      }
+      const badgesHtml = (d.badges && d.badges.length)
+        ? d.badges.map(b => `<span class="badge">${b}</span>`).join("")
+        : "";
+      const ageHtml = d.age ? ` — <b>${d.age} ans</b>` : "";
+      const retraitHtml = (d.retrait24 && d.retrait24 !== "Aucun" && d.retrait24 !== "Élu dès le T1")
+        ? `<div class="badge-retrait">Retrait T1 → T2 : ${d.retrait24}</div>`
+        : "";
+      this._div.innerHTML = `
+        <h3>${d.dpt} — ${d.circo}<sup>e</sup> circo</h3>
+        <div><b>Député 2024 :</b> ${d.elu24} (${d.p24})${ageHtml}</div>
+        ${badgesHtml ? `<div style="margin:5px 0">${badgesHtml}</div>` : ""}
+        <div class="evo">${d.evo}</div>
+        <div><b>2024 :</b> ${d.f24}</div>
+        <div style="color:#475569;margin-top:3px"><b>2022 :</b> ${d.f22}</div>
+        <div style="color:#475569"><b>2017 :</b> ${d.f17}</div>
+        <div style="color:#475569"><b>2012 :</b> ${d.f12}</div>
+        <div style="color:#475569"><b>2007 :</b> ${d.f07}</div>
+        ${retraitHtml}
+      `;
+    };
+    info.addTo(map);
+
+    const legend = L.control({ position: "bottomright" });
+    legend.onAdd = function() {
+      const div = L.DomUtil.create("div", "legend");
+      div.innerHTML = `
+        <div id="legend-content">
+          <b>Blocs politiques</b><br>
+          <i style="background:${BLOC_COLORS.Gauche}"></i> Gauche (NFP / PS / LFI / PCF)<br>
+          <i style="background:${BLOC_COLORS.Centre}"></i> Centre (ENS / LREM / MoDem)<br>
+          <i style="background:${BLOC_COLORS.Droite}"></i> Droite (UMP / LR / UDI / DVD)<br>
+          <i style="background:${BLOC_COLORS.RN}"></i> RN / UXD / Extrême-droite<br>
+          <i style="background:${BLOC_COLORS.Autre}"></i> Régionaliste / Autre
+        </div>
+      `;
+      return div;
+    };
+    legend.addTo(map);
+
+    function getFillColor(d, mode) {
+      if (!d) return "#e2e8f0";
+      if (mode === "alt") return ALT_COLORS[Math.min(d.alt, 4)] || "#cbd5e1";
+      return BLOC_COLORS[d[mode]] || "#cbd5e1";
+    }
+
+    function matchesFilter(d, filterVal, searchTxt) {
+      if (!d) return false;
+      if (filterVal !== "ALL") {
+        const hasBadge = (d.badges || []).some(b => b.includes(filterVal));
+        if (!hasBadge) return false;
+      }
+      if (searchTxt) {
+        const q = searchTxt.toLowerCase();
+        const hay = `${d.dpt} ${d.circo} ${d.elu24} ${d.evo}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    }
+
+    function styleFeature(feature) {
+      const code = feature.properties.codeCirconscription;
+      const d = circosData[code];
+      const mode = document.getElementById("viewMode").value;
+      const filterVal = document.getElementById("badgeFilter").value;
+      const searchTxt = document.getElementById("searchInput").value.trim();
+      const active = matchesFilter(d, filterVal, searchTxt);
+
+      return {
+        fillColor: getFillColor(d, mode),
+        weight: active && (filterVal !== "ALL" || searchTxt) ? 2 : 0.7,
+        opacity: active ? 1 : 0.3,
+        color: active && (filterVal !== "ALL" || searchTxt) ? "#0f172a" : "#ffffff",
+        fillOpacity: active ? 0.78 : 0.12
+      };
+    }
+
+    function refreshStyles() {
+      if (geojsonLayer) geojsonLayer.setStyle(styleFeature);
+      const mode = document.getElementById("viewMode").value;
+      const lc = document.getElementById("legend-content");
+      if (mode === "alt") {
+        lc.innerHTML = `
+          <b>Alternances (2007–2024)</b><br>
+          <i style="background:${ALT_COLORS[0]}"></i> 0 alternance (stable)<br>
+          <i style="background:${ALT_COLORS[1]}"></i> 1 alternance<br>
+          <i style="background:${ALT_COLORS[2]}"></i> 2 alternances<br>
+          <i style="background:${ALT_COLORS[3]}"></i> 3 alternances<br>
+          <i style="background:${ALT_COLORS[4]}"></i> 4 alternances (très volatile)
+        `;
+      } else {
+        lc.innerHTML = `
+          <b>Blocs politiques</b><br>
+          <i style="background:${BLOC_COLORS.Gauche}"></i> Gauche (NFP / PS / LFI / PCF)<br>
+          <i style="background:${BLOC_COLORS.Centre}"></i> Centre (ENS / LREM / MoDem)<br>
+          <i style="background:${BLOC_COLORS.Droite}"></i> Droite (UMP / LR / UDI / DVD)<br>
+          <i style="background:${BLOC_COLORS.RN}"></i> RN / UXD / Extrême-droite<br>
+          <i style="background:${BLOC_COLORS.Autre}"></i> Régionaliste / Autre
+        `;
+      }
+    }
+
+    function onEachFeature(feature, layer) {
+      layer.on({
+        mouseover: (e) => {
+          const l = e.target;
+          const code = feature.properties.codeCirconscription;
+          l.setStyle({ weight: 2.5, color: "#0f172a", fillOpacity: 0.92 });
+          l.bringToFront();
+          info.update(feature.properties, circosData[code]);
+        },
+        mouseout: (e) => {
+          geojsonLayer.resetStyle(e.target);
+          info.update();
+        }
+      });
+    }
+
+    Promise.all([
+      fetch("data_circos.json").then(r => r.json()),
+      fetch("circos.geojson").then(r => r.json())
+    ]).then(([data, geo]) => {
+      circosData = data;
+      geoData = geo;
+      geojsonLayer = L.geoJSON(geoData, { style: styleFeature, onEachFeature }).addTo(map);
+      document.getElementById("loading").style.display = "none";
+    }).catch(err => {
+      document.getElementById("loading").innerHTML = "Erreur de chargement : vérifiez que <b>circos.geojson</b> et <b>data_circos.json</b> sont dans le même dossier que index.html.";
+      console.error(err);
+    });
+
+    document.getElementById("viewMode").addEventListener("change", refreshStyles);
+    document.getElementById("badgeFilter").addEventListener("change", refreshStyles);
+    document.getElementById("searchInput").addEventListener("input", refreshStyles);
+  </script>
+</body>
+</html>
